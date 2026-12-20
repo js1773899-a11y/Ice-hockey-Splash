@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
 <title>2D Ice Hockey</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #0f1b2a; font-family: system-ui, sans-serif; }
-  canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+  html, body { margin: 0; padding: 0; position: fixed; top: 0; left: 0; right: 0; bottom: 0; width: 100%; height: 100%; overflow: hidden; overscroll-behavior: none; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; background: #0f1b2a; font-family: system-ui, sans-serif; }
+  canvas { display: block; position: fixed; top: 0; left: 0; width: 100%; height: 100%; touch-action: none; }
   #score { position: fixed; top: 14px; width: 100%; text-align: center; color: #fff; font-size: 30px; font-weight: 800; pointer-events: none; }
   #msg { position: fixed; bottom: 24px; width: 100%; text-align: center; color: #fff; font-size: 18px; pointer-events: none; }
 </style>
@@ -31,17 +31,36 @@ const WIN = 7;
 const posts = [[CX - GW / 2, 0], [CX + GW / 2, 0], [CX - GW / 2, H], [CX + GW / 2, H]];
 const corners = [[CR, CR], [W - CR, CR], [CR, H - CR], [W - CR, H - CR]];
 
-let cw, ch, dpr, s, ox, oy;
+let cw = 0, ch = 0, dpr = 1, s = 1, ox = 0, oy = 0;
+function viewSize() {
+  const de = document.documentElement || {};
+  const vv = window.visualViewport;
+  return [
+    window.innerWidth || de.clientWidth || (vv && vv.width) || screen.width || 0,
+    window.innerHeight || de.clientHeight || (vv && vv.height) || screen.height || 0
+  ];
+}
 function resize() {
+  const v = viewSize();
+  if (!v[0] || !v[1]) return false; // WebView not laid out yet; the loop retries
   dpr = Math.min(window.devicePixelRatio || 1, 3);
-  cw = innerWidth; ch = innerHeight;
+  cw = v[0]; ch = v[1];
   canvas.width = Math.round(cw * dpr);
   canvas.height = Math.round(ch * dpr);
   s = Math.min((cw - 24) / W, (ch - 130) / (H + 2 * GD));
+  if (!(s > 0)) s = Math.max(0.1, Math.min(cw / W, ch / (H + 2 * GD)) * 0.8);
   ox = (cw - W * s) / 2;
   oy = 65 + ((ch - 130) - (H + 2 * GD) * s) / 2 + GD * s;
+  return true;
 }
-addEventListener('resize', resize); resize();
+addEventListener('resize', resize);
+addEventListener('orientationchange', () => setTimeout(resize, 200));
+addEventListener('load', resize);
+if (window.visualViewport) window.visualViewport.addEventListener('resize', resize);
+resize();
+// stop any page scrolling or rubber-banding inside the app
+addEventListener('touchmove', e => e.preventDefault(), { passive: false });
+addEventListener('scroll', () => window.scrollTo(0, 0));
 
 // Ice scratches (decorative)
 const scratches = [];
@@ -366,6 +385,8 @@ function loop(now) {
   requestAnimationFrame(loop);
   const dt = Math.min((now - last) / 1000, 0.05);
   last = now;
+  const v = viewSize();
+  if (!cw || v[0] !== cw || v[1] !== ch) { if (!resize()) return; }
   if (dt > 0) update(dt);
   draw();
 }
