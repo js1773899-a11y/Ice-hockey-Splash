@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>2D Ice Hockey</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0f1b2a; font-family: system-ui, sans-serif; }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+  #score { position: fixed; top: 14px; width: 100%; text-align: center; color: #fff; font-size: 30px; font-weight: 800; pointer-events: none; }
+  #msg { position: fixed; bottom: 24px; width: 100%; text-align: center; color: #fff; font-size: 18px; pointer-events: none; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="score">You 0 : 0 CPU</div>
+<div id="msg">Move to play. Tap or click to drop the puck.</div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const scoreEl = document.getElementById('score');
+const msgEl = document.getElementById('msg');
+
+// Rink geometry (logical units, portrait: CPU goal on top, yours on the bottom)
+const W = 360, H = 620, CX = W / 2;
+const GW = 130, GD = 30;          // goal mouth width, net depth
+const CR = 56;                    // rounded corner radius
+const PR = 13, SR = 28, POST = 4; // puck, skater, post radii
+const WIN = 7;
+const posts = [[CX - GW / 2, 0], [CX + GW / 2, 0], [CX - GW / 2, H], [CX + GW / 2, H]];
+const corners = [[CR, CR], [W - CR, CR], [CR, H - CR], [W - CR, H - CR]];
+
+let cw, ch, dpr, s, ox, oy;
+function resize() {
+  dpr = Math.min(window.devicePixelRatio || 1, 3);
+  cw = innerWidth; ch = innerHeight;
+  canvas.width = Math.round(cw * dpr);
+  canvas.height = Math.round(ch * dpr);
+  s = Math.min((cw - 24) / W, (ch - 130) / (H + 2 * GD));
+  ox = (cw - W * s) / 2;
+  oy = 65 + ((ch - 130) - (H + 2 * GD) * s) / 2 + GD * s;
+}
+addEventListener('resize', resize); resize();
+
+// Ice scratches (decorative)
+const scratches = [];
+for (let i = 0; i < 70; i++) {
+  const x = Math.random() * W, y = Math.random() * H, a = Math.random() * Math.PI * 2, l = 20 + Math.random() * 70;
+  scratches.push([x, y, x + Math.cos(a) * l, y + Math.sin(a) * l, x + Math.cos(a + 0.3) * l * 0.5, y + Math.sin(a + 0.3) * l * 0.5]);
+}
+
+// State
+const puck = { x: CX, y: H / 2, vx: 0, vy: 0 };
+const player = { x: CX, y: H - 90, vx: 0, vy: 0 };
+const cpu = { x: CX, y: 90, vx: 0, vy: 0 };
+let tx = CX, ty = H - 90;
+let state = 'ready'; // ready | play | goal | over
+let serveDir = 1, pScore = 0, cScore = 0, goalTimer = 0, goalText = '', hitFlash = 0;
+
+function setMsg(t) { msgEl.textContent = t; }
+function updateScore() { scoreEl.textContent = 'You ' + pScore + ' : ' + cScore + ' CPU'; }
+
+function resetPositions() {
+  puck.x = CX; puck.y = H / 2; puck.vx = puck.vy = 0;
+  player.x = tx = CX; player.y = ty = H - 90;
+  cpu.x = CX; cpu.y = 90;
+}
+
+function serve() {
+  if (state === 'over') {
+    pScore = cScore = 0; serveDir = 1; updateScore();
+    resetPositions(); state = 'ready';
+  }
+  if (state !== 'ready') return;
+  state = 'play';
+  puck.vx = (Math.random() - 0.5) * 240;
+  puck.vy = 300 * serveDir;
+  setMsg('');
+}
+
+function goal(byPlayer) {
+  if (byPlayer) { pScore++; serveDir = -1; goalText = 'GOAL!'; }
+  else { cScore++; serveDir = 1; goalText = 'CPU scores'; }
+  updateScore();
+  state = 'goal'; goalTimer = 1.4;
+  setMsg('');
+}
+
+// Input
+function pointerTo(e) {
+  const lx = (e.clientX - ox) / s;
+  let ly = (e.clientY - oy) / s;
+  if (e.pointerType === 'touch') ly -= 40; // keep the skater visible above the finger
+  tx = lx; ty = ly;
+}
+addEventListener('pointermove', pointerTo);
+addEventListener('pointerdown', e => { pointerTo(e); serve(); });
+addEventListener('contextmenu', e => e.preventDefault());
+
+// Physics helpers
+function walls(b, r, bounce, isPuck) {
+  if (b.x < r) { b.x = r; if (b.vx < 0) b.vx = -b.vx * bounce; }
+  if (b.x > W - r) { b.x = W - r; if (b.vx > 0) b.vx = -b.vx * bounce; }
+  const inMouth = isPuck && Math.abs(b.x - CX) < GW / 2;
+  if (!inMouth) {
+    if (b.y < r) { b.y = r; if (b.vy < 0) b.vy = -b.vy * bounce; }
+    if (b.y > H - r) { b.y = H - r; if (b.vy > 0) b.vy = -b.vy * bounce; }
+  }
+  for (const c of corners) {
+    const left = c[0] < CX, top = c[1] < H / 2;
+    if ((left ? b.x < c[0] : b.x > c[0]) && (top ? b.y < c[1] : b.y > c[1])) {
+      const dx = b.x - c[0], dy = b.y - c[1], d = Math.hypot(dx, dy);
+      if (d > CR - r && d > 0.0001) {
+        const nx = dx / d, ny = dy / d;
+        b.x = c[0] + nx * (CR - r); b.y = c[1] + ny * (CR - r);
+        const vn = b.vx * nx + b.vy * ny;
+        if (vn > 0) { b.vx -= (1 + bounce) * vn * nx; b.vy -= (1 + bounce) * vn * ny; }
+      }
+    }
+  }
+}
+
+function puckConstrain() {
+  walls(puck, PR, 0.82, true);
+  // goal posts
+  for (const p of posts) {
+    const dx = puck.x - p[0], dy = puck.y - p[1], d = Math.hypot(dx, dy), m = PR + POST;
+    if (d < m && d > 0.0001) {
+      const nx = dx / d, ny = dy / d;
+      puck.x = p[0] + nx * m; puck.y = p[1] + ny * m;
+      const vn = puck.vx * nx + puck.vy * ny;
+      if (vn < 0) { puck.vx -= 1.8 * vn * nx; puck.vy -= 1.8 * vn * ny; }
+    }
+  }
+  // inside the nets
+  const deep = puck.y < -PR || puck.y > H + PR;
+  if (deep) {
+    const l = CX - GW / 2 + PR, r = CX + GW / 2 - PR;
+    if (puck.x < l) { puck.x = l; puck.vx = Math.abs(puck.vx) * 0.5; }
+    if (puck.x > r) { puck.x = r; puck.vx = -Math.abs(puck.vx) * 0.5; }
+  }
+  if (puck.y < -GD + PR) { puck.y = -GD + PR; puck.vy = Math.abs(puck.vy) * 0.3; }
+  if (puck.y > H + GD - PR) { puck.y = H + GD - PR; puck.vy = -Math.abs(puck.vy) * 0.3; }
+}
+
+function hit(st) {
+  const dx = puck.x - st.x, dy = puck.y - st.y, d = Math.hypot(dx, dy), m = PR + SR;
+  if (d < m && d > 0.0001) {
+    const nx = dx / d, ny = dy / d;
+    puck.x = st.x + nx * m; puck.y = st.y + ny * m;
+    const vn = (puck.vx - st.vx) * nx + (puck.vy - st.vy) * ny;
+    if (vn < 0) {
+      puck.vx -= 1.85 * vn * nx; puck.vy -= 1.85 * vn * ny;
+      hitFlash = 0.12;
+    }
+  }
+}
+
+function moveStriker(st, gx, gy, maxV, dt, isCpu) {
+  const lo = isCpu ? SR : H / 2 + SR * 0.6, hi = isCpu ? H / 2 - SR * 0.6 : H - SR;
+  gy = Math.max(lo, Math.min(hi, gy));
+  gx = Math.max(SR, Math.min(W - SR, gx));
+  let dx = gx - st.x, dy = gy - st.y;
+  const d = Math.hypot(dx, dy), m = maxV * dt;
+  if (d > m) { dx *= m / d; dy *= m / d; }
+  const px = st.x, py = st.y;
+  st.x += dx; st.y += dy;
+  walls(st, SR, 0, false);
+  st.vx = (st.x - px) / dt; st.vy = (st.y - py) / dt;
+}
+
+// CPU opponent
+const CPU_SPEED = 290;
+function cpuThink(dt) {
+  let gx = CX, gy = 90;
+  if (state === 'play') {
+    if (puck.y < H / 2) {
+      // strike the puck toward the player's goal
+      let ax = CX - puck.x, ay = H - puck.y;
+      const al = Math.hypot(ax, ay); ax /= al; ay /= al;
+      if (cpu.y > puck.y - 8) {
+        // puck is behind the skater: swing around it first
+        gx = puck.x + (cpu.x >= puck.x ? 1 : -1) * 70;
+        gy = puck.y - 40;
+      } else {
+        const bx = puck.x - ax * (PR + SR), by = puck.y - ay * (PR + SR);
+        if (Math.hypot(cpu.x - bx, cpu.y - by) < 60) { gx = puck.x + ax * 50; gy = puck.y + ay * 50; }
+        else { gx = bx; gy = by; }
+      }
+    } else {
+      // defend: line up with where the puck is heading
+      gx = CX + (puck.x - CX) * 0.55;
+      if (puck.vy < -150) {
+        const t = (puck.y - 100) / -puck.vy;
+        const px = Math.max(CX - GW / 2, Math.min(CX + GW / 2, puck.x + puck.vx * t));
+        gx = gx * 0.25 + px * 0.75; // slightly imperfect reads
+      }
+      gy = 85;
+    }
+  }
+  moveStriker(cpu, gx, gy, CPU_SPEED, dt, true);
+}
+
+function sub(dt) {
+  moveStriker(player, tx, ty, 1600, dt, false);
+  cpuThink(dt);
+  if (state === 'play' || state === 'goal') {
+    puck.x += puck.vx * dt; puck.y += puck.vy * dt;
+    const f = Math.pow(0.65, dt);
+    puck.vx *= f; puck.vy *= f;
+    hit(player); hit(cpu);
+    puckConstrain();
+    const sp = Math.hypot(puck.vx, puck.vy);
+    if (sp > 1000) { puck.vx *= 1000 / sp; puck.vy *= 1000 / sp; }
+    if (state === 'play' && Math.abs(puck.x - CX) < GW / 2) {
+      if (puck.y < -PR * 0.5) goal(true);
+      else if (puck.y > H + PR * 0.5) goal(false);
+    }
+  }
+}
+
+function update(dt) {
+  const n = 4;
+  for (let i = 0; i < n; i++) sub(dt / n);
+  if (hitFlash > 0) hitFlash -= dt;
+  if (state === 'goal') {
+    goalTimer -= dt;
+    if (goalTimer <= 0) {
+      resetPositions();
+      if (pScore >= WIN || cScore >= WIN) {
+        state = 'over';
+        setMsg((pScore >= WIN ? 'You win!' : 'CPU wins!') + ' Tap to play again');
+      } else {
+        state = 'ready';
+        setMsg('Tap or click to drop the puck');
+      }
+    }
+  }
+}
+
+// Drawing
+function rinkPath() {
+  ctx.beginPath();
+  ctx.moveTo(CR, 0); ctx.lineTo(W - CR, 0); ctx.arcTo(W, 0, W, CR, CR);
+  ctx.lineTo(W, H - CR); ctx.arcTo(W, H, W - CR, H, CR);
+  ctx.lineTo(CR, H); ctx.arcTo(0, H, 0, H - CR, CR);
+  ctx.lineTo(0, CR); ctx.arcTo(0, 0, CR, 0, CR);
+  ctx.closePath();
+}
+
+function drawNet(top) {
+  const y0 = top ? -GD : H, x0 = CX - GW / 2;
+  ctx.fillStyle = '#16222f';
+  ctx.fillRect(x0, y0, GW, GD);
+  ctx.strokeStyle = 'rgba(255,255,255,0.22)'; ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let x = x0; x <= x0 + GW; x += 10) { ctx.moveTo(x, y0); ctx.lineTo(x, y0 + GD); }
+  for (let y = y0; y <= y0 + GD; y += 10) { ctx.moveTo(x0, y); ctx.lineTo(x0 + GW, y); }
+  ctx.stroke();
+  ctx.strokeStyle = '#d7263d'; ctx.lineWidth = 4;
+  ctx.beginPath();
+  if (top) { ctx.moveTo(x0, 0); ctx.lineTo(x0, -GD); ctx.lineTo(x0 + GW, -GD); ctx.lineTo(x0 + GW, 0); }
+  else { ctx.moveTo(x0, H); ctx.lineTo(x0, H + GD); ctx.lineTo(x0 + GW, H + GD); ctx.lineTo(x0 + GW, H); }
+  ctx.stroke();
+}
+
+function drawStriker(st, fill, dark) {
+  ctx.fillStyle = 'rgba(0,0,0,0.25)';
+  ctx.beginPath(); ctx.arc(st.x + 3, st.y + 4, SR, 0, 7); ctx.fill();
+  ctx.fillStyle = fill;
+  ctx.beginPath(); ctx.arc(st.x, st.y, SR, 0, 7); ctx.fill();
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; ctx.stroke();
+  ctx.fillStyle = dark;
+  ctx.beginPath(); ctx.arc(st.x, st.y, SR * 0.5, 0, 7); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.35)';
+  ctx.beginPath(); ctx.arc(st.x - 4, st.y - 5, SR * 0.2, 0, 7); ctx.fill();
+}
+
+function draw() {
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = '#0f1b2a';
+  ctx.fillRect(0, 0, cw, ch);
+  ctx.setTransform(dpr * s, 0, 0, dpr * s, dpr * ox, dpr * oy);
+
+  drawNet(true); drawNet(false);
+
+  // ice
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, '#e9f5ff'); g.addColorStop(0.5, '#f7fcff'); g.addColorStop(1, '#e3f1fc');
+  rinkPath(); ctx.fillStyle = g; ctx.fill();
+
+  ctx.save();
+  rinkPath(); ctx.clip();
+  ctx.strokeStyle = 'rgba(110,145,175,0.2)'; ctx.lineWidth = 0.8;
+  for (const l of scratches) { ctx.beginPath(); ctx.moveTo(l[0], l[1]); ctx.quadraticCurveTo(l[4], l[5], l[2], l[3]); ctx.stroke(); }
+
+  // blue lines, centre red line
+  ctx.fillStyle = 'rgba(40,100,200,0.55)';
+  ctx.fillRect(0, H * 0.3 - 3, W, 6); ctx.fillRect(0, H * 0.7 - 3, W, 6);
+  ctx.fillStyle = 'rgba(215,38,61,0.6)';
+  ctx.fillRect(0, H / 2 - 3, W, 6);
+  // centre circle
+  ctx.strokeStyle = 'rgba(40,100,200,0.6)'; ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.arc(CX, H / 2, 54, 0, 7); ctx.stroke();
+  ctx.fillStyle = 'rgba(40,100,200,0.7)';
+  ctx.beginPath(); ctx.arc(CX, H / 2, 5, 0, 7); ctx.fill();
+  // face-off spots
+  for (const y of [H * 0.17, H * 0.83]) for (const x of [CX - 95, CX + 95]) {
+    ctx.strokeStyle = 'rgba(215,38,61,0.5)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(x, y, 30, 0, 7); ctx.stroke();
+    ctx.fillStyle = 'rgba(215,38,61,0.65)';
+    ctx.beginPath(); ctx.arc(x, y, 5, 0, 7); ctx.fill();
+  }
+  // creases
+  ctx.fillStyle = 'rgba(120,190,240,0.4)'; ctx.strokeStyle = 'rgba(215,38,61,0.7)'; ctx.lineWidth = 2.5;
+  ctx.beginPath(); ctx.arc(CX, 0, 60, 0, Math.PI); ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.beginPath(); ctx.arc(CX, H, 60, Math.PI, Math.PI * 2); ctx.closePath(); ctx.fill(); ctx.stroke();
+  ctx.restore();
+
+  // boards (open at the goal mouths)
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  const gl = CX - GW / 2, gr = CX + GW / 2;
+  function boards(w, col) {
+    ctx.strokeStyle = col; ctx.lineWidth = w;
+    ctx.beginPath();
+    ctx.moveTo(gr, 0); ctx.lineTo(W - CR, 0); ctx.arcTo(W, 0, W, CR, CR);
+    ctx.lineTo(W, H - CR); ctx.arcTo(W, H, W - CR, H, CR); ctx.lineTo(gr, H);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(gl, H); ctx.lineTo(CR, H); ctx.arcTo(0, H, 0, H - CR, CR);
+    ctx.lineTo(0, CR); ctx.arcTo(0, 0, CR, 0, CR); ctx.lineTo(gl, 0);
+    ctx.stroke();
+  }
+  boards(12, '#2b3d52'); boards(6, '#cfdbe7');
+
+  // posts
+  ctx.fillStyle = '#d7263d';
+  for (const p of posts) { ctx.beginPath(); ctx.arc(p[0], p[1], POST + 1, 0, 7); ctx.fill(); }
+
+  // puck, skaters
+  ctx.fillStyle = 'rgba(0,0,0,0.25)';
+  ctx.beginPath(); ctx.ellipse(puck.x + 2, puck.y + 3, PR, PR * 0.9, 0, 0, 7); ctx.fill();
+  ctx.fillStyle = hitFlash > 0 ? '#444' : '#14181d';
+  ctx.beginPath(); ctx.arc(puck.x, puck.y, PR, 0, 7); ctx.fill();
+  ctx.strokeStyle = '#5b6672'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(puck.x, puck.y, PR - 3, 0, 7); ctx.stroke();
+
+  drawStriker(cpu, '#1b3a6b', '#0e2347');
+  drawStriker(player, '#d7263d', '#9c1426');
+
+  if (state === 'goal') {
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, goalTimer * 3);
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = '800 54px system-ui, sans-serif';
+    ctx.lineWidth = 8; ctx.strokeStyle = 'rgba(15,27,42,0.85)';
+    ctx.strokeText(goalText, CX, H / 2);
+    ctx.fillStyle = '#fff'; ctx.fillText(goalText, CX, H / 2);
+    ctx.restore();
+  }
+}
+
+let last = performance.now();
+function loop(now) {
+  requestAnimationFrame(loop);
+  const dt = Math.min((now - last) / 1000, 0.05);
+  last = now;
+  if (dt > 0) update(dt);
+  draw();
+}
+resetPositions();
+setMsg('Move to play. Tap or click to drop the puck.');
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
